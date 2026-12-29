@@ -256,3 +256,17 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 🔗 [https://www.youtube.com/@aLiGeNiUs.TheHackers](https://www.youtube.com/@aLiGeNiUs.TheHackers)
 
 </div>
+
+---
+
+<!-- CONTRIBUTORS_START -->
+<div dir="rtl">
+
+## 🤝 معاونین (Contributors)
+
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — `LlmProxyServer` اور `EventServer` کی سیکیورٹی مضبوطی (HTTP حدود، path traversal تحفظ، مستقل وقت ٹوکن موازنہ) اور CI میں خودکار `Qt Test` سویٹ کا اضافہ ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1))۔
+
+*Pull Requests کے ذریعے کمیونٹی کی شراکت کا خیرمقدم ہے!*
+
+</div>
+<!-- CONTRIBUTORS_END -->

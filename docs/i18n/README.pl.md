@@ -256,3 +256,13 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 🔗 [https://www.youtube.com/@aLiGeNiUs.TheHackers](https://www.youtube.com/@aLiGeNiUs.TheHackers)
 
 </div>
+
+---
+
+<!-- CONTRIBUTORS_START -->
+## 🤝 Współtwórcy
+
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — Wzmocnienie bezpieczeństwa `LlmProxyServer` i `EventServer` (ścisłe limity HTTP, ochrona przed path traversal, porównywanie tokenów w stałym czasie) oraz automatyczny zestaw testów Qt Test w CI ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)).
+
+*Zapraszamy społeczność do współtworzenia poprzez Pull Requests!*
+<!-- CONTRIBUTORS_END -->

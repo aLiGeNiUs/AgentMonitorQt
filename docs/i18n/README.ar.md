@@ -256,3 +256,17 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 🔗 [https://www.youtube.com/@aLiGeNiUs.TheHackers](https://www.youtube.com/@aLiGeNiUs.TheHackers)
 
 </div>
+
+---
+
+<!-- CONTRIBUTORS_START -->
+<div dir="rtl">
+
+## 🤝 المساهمون في التطوير
+
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — التقوية الأمنية لخادم البروكسي (`LlmProxyServer`) وخادم الأحداث (`EventServer`) وحماية محلّل HTTP ومقارنة التوكن بزمن ثابت وإضافة حزمة اختبارات `Qt Test` الآلية في CI ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)).
+
+*نرحّب بجميع المساهمات المفتوحة المصدر عبر Pull Requests!*
+
+</div>
+<!-- CONTRIBUTORS_END -->

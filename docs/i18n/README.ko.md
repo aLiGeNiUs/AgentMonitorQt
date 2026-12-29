@@ -256,3 +256,13 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 🔗 [https://www.youtube.com/@aLiGeNiUs.TheHackers](https://www.youtube.com/@aLiGeNiUs.TheHackers)
 
 </div>
+
+---
+
+<!-- CONTRIBUTORS_START -->
+## 🤝 기여자
+
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — `LlmProxyServer` 및 `EventServer` 보안 강화(엄격한 HTTP 제한, 경로 탐색 방지, 상수 시간 토큰 비교) 및 CI용 Qt Test 자동화 테스트 스위트 추가 ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)).
+
+*Pull Request를 통한 커뮤니티 기여를 환영합니다!*
+<!-- CONTRIBUTORS_END -->

@@ -256,3 +256,13 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 🔗 [https://www.youtube.com/@aLiGeNiUs.TheHackers](https://www.youtube.com/@aLiGeNiUs.TheHackers)
 
 </div>
+
+---
+
+<!-- CONTRIBUTORS_START -->
+## 🤝 贡献者
+
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — 加固 `LlmProxyServer` 与 `EventServer` 安全性（HTTP 边界校验、路径遍历防护、恒定时间令牌比对）并在 CI 中集成 Qt Test 自动化测试套件 ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1))。
+
+*欢迎通过 Pull Request 参与开源贡献！*
+<!-- CONTRIBUTORS_END -->

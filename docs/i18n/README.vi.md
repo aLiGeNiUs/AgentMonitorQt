@@ -256,3 +256,13 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 🔗 [https://www.youtube.com/@aLiGeNiUs.TheHackers](https://www.youtube.com/@aLiGeNiUs.TheHackers)
 
 </div>
+
+---
+
+<!-- CONTRIBUTORS_START -->
+## 🤝 Người đóng góp
+
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — Tăng cường bảo mật cho `LlmProxyServer` & `EventServer` (giới hạn HTTP nghiêm ngặt, chống path traversal, so sánh token thời gian hằng) và bổ sung bộ kiểm thử tự động Qt Test trên CI ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)).
+
+*Rất hoan nghênh đóng góp từ cộng đồng qua Pull Requests!*
+<!-- CONTRIBUTORS_END -->
