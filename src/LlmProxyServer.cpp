@@ -1,4 +1,5 @@
 #include "LlmProxyServer.hpp"
+#include "HttpUtil.hpp"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -11,7 +12,19 @@
 #include <QSqlQuery>
 #include <QTcpSocket>
 #include <QUrl>
+#include <algorithm>
 #include <memory>
+
+namespace {
+constexpr qint64 kMaxCapturedResponseBytes = 4 * 1024 * 1024;
+constexpr qsizetype kMaxStoredFieldBytes = 256 * 1024;
+
+QString cappedForStorage(const QString& text) {
+    const QByteArray utf8 = text.toUtf8();
+    if (utf8.size() <= kMaxStoredFieldBytes) return text;
+    return QString::fromUtf8(utf8.left(kMaxStoredFieldBytes)) + "\n[truncated]";
+}
+} // namespace
 
 LlmProxyServer::LlmProxyServer(QObject* parent) : QObject(parent) {
     connect(&server_, &QTcpServer::newConnection, this, &LlmProxyServer::onNewConnection);
@@ -45,6 +58,10 @@ QStringList LlmProxyServer::backendNames() const {
 
 void LlmProxyServer::configureSecurity(bool redactSecrets, int loopThreshold, int loopWindowSec, bool blockLoops) {
     guard_.configure(redactSecrets, loopThreshold, loopWindowSec, blockLoops);
+}
+
+void LlmProxyServer::setMaxRequestBodyBytes(qint64 bytes) {
+    maxRequestBodyBytes_ = std::clamp<qint64>(bytes, 1024, 1024LL * 1024 * 1024);
 }
 
 bool LlmProxyServer::initDatabase(const QString& dbPath) {
@@ -126,42 +143,107 @@ LlmProxyServer::RouteInfo LlmProxyServer::parseRoute(const QString& rawPath) con
     return info;
 }
 
+void LlmProxyServer::sendErrorResponse(QTcpSocket* socket, int statusCode, const QByteArray& message) {
+    const QByteArray body = "{\"error\":{\"message\":\"" + message + "\",\"type\":\"proxy_error\"}}";
+    socket->write(HttpUtil::statusLine(statusCode) +
+                  "Content-Type: application/json\r\n"
+                  "Content-Length: " + QByteArray::number(body.size()) + "\r\n"
+                  "Connection: close\r\n\r\n" + body);
+    socket->flush();
+    socket->disconnectFromHost();
+}
+
 void LlmProxyServer::onNewConnection() {
     while (auto* socket = server_.nextPendingConnection()) {
-        auto buffer = std::make_shared<QByteArray>();
-        auto forwarded = std::make_shared<bool>(false);
+        struct ConnectionState {
+            QByteArray buffer;
+            bool forwarded = false;
+            bool continueSent = false;
+        };
+        auto state = std::make_shared<ConnectionState>();
 
-        connect(socket, &QTcpSocket::readyRead, this, [this, socket, buffer, forwarded]() {
-            if (*forwarded) return;
-            buffer->append(socket->readAll());
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket, state]() {
+            if (state->forwarded) return;
+            state->buffer.append(socket->readAll());
 
-            const int headerEnd = buffer->indexOf("\r\n\r\n");
-            if (headerEnd == -1) return;
-
-            int contentLen = 0;
-            const QByteArray headersLower = buffer->left(headerEnd).toLower();
-            const int clPos = headersLower.indexOf("content-length:");
-            if (clPos != -1) {
-                const int lineEnd = headersLower.indexOf("\r\n", clPos);
-                const QByteArray val = (lineEnd == -1)
-                                           ? headersLower.mid(clPos + 15).trimmed()
-                                           : headersLower.mid(clPos + 15, lineEnd - (clPos + 15)).trimmed();
-                contentLen = val.toInt();
+            const qsizetype headerEnd = state->buffer.indexOf("\r\n\r\n");
+            if (headerEnd == -1) {
+                if (state->buffer.size() > HttpUtil::kMaxHeaderBytes) {
+                    state->forwarded = true;
+                    sendErrorResponse(socket, 431, "Request headers too large");
+                }
+                return;
+            }
+            if (headerEnd > HttpUtil::kMaxHeaderBytes) {
+                state->forwarded = true;
+                sendErrorResponse(socket, 431, "Request headers too large");
+                return;
             }
 
-            if (buffer->size() >= headerEnd + 4 + contentLen) {
-                *forwarded = true;
-                forwardRequest(socket, *buffer);
+            const QByteArray rawHeaders = state->buffer.left(headerEnd);
+            const bool isChunked =
+                HttpUtil::findHeader(rawHeaders, "transfer-encoding").toLower().contains("chunked");
+
+            qint64 bodyLen = 0;
+            if (!isChunked) {
+                const QByteArray cl = HttpUtil::findHeader(rawHeaders, "content-length");
+                if (!cl.isEmpty()) {
+                    bool ok = false;
+                    bodyLen = cl.toLongLong(&ok);
+                    if (!ok || bodyLen < 0) {
+                        state->forwarded = true;
+                        sendErrorResponse(socket, 400, "Invalid Content-Length");
+                        return;
+                    }
+                    if (bodyLen > maxRequestBodyBytes_) {
+                        state->forwarded = true;
+                        sendErrorResponse(socket, 413, "Request body too large");
+                        return;
+                    }
+                }
             }
+
+            if (!state->continueSent &&
+                HttpUtil::findHeader(rawHeaders, "expect").toLower().contains("100-continue")) {
+                state->continueSent = true;
+                socket->write("HTTP/1.1 100 Continue\r\n\r\n");
+                socket->flush();
+            }
+
+            const qsizetype bodyStart = headerEnd + 4;
+
+            if (isChunked) {
+                const HttpUtil::ChunkedResult decoded =
+                    HttpUtil::decodeChunkedBody(state->buffer, bodyStart, maxRequestBodyBytes_);
+                if (decoded.status == HttpUtil::ChunkedResult::Malformed) {
+                    state->forwarded = true;
+                    sendErrorResponse(socket, 400, "Malformed chunked request body");
+                    return;
+                }
+                if (decoded.status == HttpUtil::ChunkedResult::TooLarge) {
+                    state->forwarded = true;
+                    sendErrorResponse(socket, 413, "Request body too large");
+                    return;
+                }
+                if (decoded.status == HttpUtil::ChunkedResult::Incomplete) return;
+
+                state->forwarded = true;
+                forwardRequest(socket, rawHeaders, decoded.body);
+                return;
+            }
+
+            if (state->buffer.size() < bodyStart + bodyLen) return;
+            state->forwarded = true;
+            forwardRequest(socket, rawHeaders, state->buffer.mid(bodyStart, bodyLen));
         });
 
         connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
     }
 }
 
-void LlmProxyServer::forwardRequest(QTcpSocket* clientSocket, const QByteArray& rawRequest) {
-    const int headerEnd = rawRequest.indexOf("\r\n\r\n");
-    const QList<QByteArray> headerLines = rawRequest.left(headerEnd).split('\n');
+void LlmProxyServer::forwardRequest(QTcpSocket* clientSocket, const QByteArray& rawHeaders,
+                                    const QByteArray& reqBody) {
+    const QList<QByteArray> headerLines = rawHeaders.split('\n');
     if (headerLines.isEmpty()) {
         clientSocket->disconnectFromHost();
         return;
@@ -169,17 +251,26 @@ void LlmProxyServer::forwardRequest(QTcpSocket* clientSocket, const QByteArray& 
 
     const QList<QByteArray> reqLine = headerLines[0].trimmed().split(' ');
     if (reqLine.size() < 2) {
-        clientSocket->disconnectFromHost();
+        sendErrorResponse(clientSocket, 400, "Malformed request line");
         return;
     }
 
     const QByteArray method = reqLine[0].toUpper();
-    const QString rawPath = QString::fromUtf8(reqLine[1]);
-    const QByteArray reqBody = rawRequest.mid(headerEnd + 4);
+    const QByteArray rawTarget = reqLine[1];
+    if (!HttpUtil::isSafeRequestTarget(rawTarget)) {
+        sendErrorResponse(clientSocket, 400, "Invalid request target");
+        return;
+    }
+    const QString rawPath = QString::fromUtf8(rawTarget);
 
     RouteInfo route = parseRoute(rawPath);
     if (!backends_.contains(route.backendName)) {
-        clientSocket->write("HTTP/1.1 404 Not Found\r\nContent-Length: 15\r\n\r\nUnknown backend");
+        const QByteArray body = "Unknown backend";
+        clientSocket->write(HttpUtil::statusLine(404) +
+                            "Content-Type: text/plain\r\n"
+                            "Content-Length: " + QByteArray::number(body.size()) + "\r\n"
+                            "Connection: close\r\n\r\n" + body);
+        clientSocket->flush();
         clientSocket->disconnectFromHost();
         return;
     }
@@ -203,7 +294,8 @@ void LlmProxyServer::forwardRequest(QTcpSocket* clientSocket, const QByteArray& 
         }
         if (keyLower == "authorization") hasAuthHeader = true;
         if (keyLower == "host" || keyLower == "content-length" ||
-            keyLower == "connection" || keyLower == "accept-encoding") {
+            keyLower == "connection" || keyLower == "accept-encoding" ||
+            keyLower == "transfer-encoding" || keyLower == "expect") {
             continue;
         }
         upstreamReq.setRawHeader(key, val);
@@ -222,7 +314,7 @@ void LlmProxyServer::forwardRequest(QTcpSocket* clientSocket, const QByteArray& 
             emit loopDetected(route.agentId, lc.repeatCount, blocked);
             if (blocked) {
                 const QByteArray errJson = R"json({"error":{"message":"AgentMonitor Loop Guard blocked repeated request","type":"loop_detected"}})json";
-                clientSocket->write("HTTP/1.1 429 Too Many Requests\r\n"
+                clientSocket->write(HttpUtil::statusLine(429) +
                                     "Content-Type: application/json\r\n"
                                     "Content-Length: " + QByteArray::number(errJson.size()) + "\r\n"
                                     "Connection: close\r\n\r\n" + errJson);
@@ -266,7 +358,7 @@ void LlmProxyServer::forwardRequest(QTcpSocket* clientSocket, const QByteArray& 
         QByteArray contentType = reply->header(QNetworkRequest::ContentTypeHeader).toByteArray();
         if (contentType.isEmpty()) contentType = "application/json";
 
-        const QByteArray respHead = "HTTP/1.1 " + QByteArray::number(statusCode) + " OK\r\n"
+        const QByteArray respHead = HttpUtil::statusLine(statusCode) +
                                     "Content-Type: " + contentType + "\r\n"
                                     "Transfer-Encoding: chunked\r\n"
                                     "Connection: close\r\n\r\n";
@@ -281,7 +373,10 @@ void LlmProxyServer::forwardRequest(QTcpSocket* clientSocket, const QByteArray& 
         const QByteArray chunk = reply->readAll();
         if (chunk.isEmpty()) return;
 
-        capturedResp->append(chunk);
+        if (capturedResp->size() < kMaxCapturedResponseBytes) {
+            const qsizetype room = kMaxCapturedResponseBytes - capturedResp->size();
+            capturedResp->append(chunk.left(room));
+        }
         safeClient->write(QByteArray::number(chunk.size(), 16) + "\r\n" + chunk + "\r\n");
         safeClient->flush();
     });
@@ -430,9 +525,9 @@ qint64 LlmProxyServer::saveTraceToDb(const QString& isoTs, const QString& agentI
     q.addBindValue(parsed.promptTokens);
     q.addBindValue(parsed.completionTokens);
     q.addBindValue(parsed.toolCalls.join(", "));
-    q.addBindValue(QString::fromUtf8(reqBody));
-    q.addBindValue(parsed.fullText);
-    q.addBindValue(QString::fromUtf8(rawResp));
+    q.addBindValue(cappedForStorage(QString::fromUtf8(reqBody)));
+    q.addBindValue(cappedForStorage(parsed.fullText));
+    q.addBindValue(cappedForStorage(QString::fromUtf8(rawResp)));
 
     if (!q.exec()) return -1;
     return q.lastInsertId().toLongLong();

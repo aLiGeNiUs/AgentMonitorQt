@@ -26,8 +26,10 @@ public:
     QStringList backendNames() const;
 
     void configureSecurity(bool redactSecrets, int loopThreshold, int loopWindowSec, bool blockLoops);
+    void setMaxRequestBodyBytes(qint64 bytes);
 
     bool start(quint16 listenPort = 8888, const QString& dbPath = "agents_monitor.db");
+    quint16 serverPort() const { return server_.serverPort(); }
 
 signals:
     void traceCaptured(const QString& ts, const QString& agentId,
@@ -59,10 +61,12 @@ private:
 
     QHash<QString, BackendConfig> backends_;
     QString defaultBackend_ = "ollama";
+    qint64 maxRequestBodyBytes_ = 16 * 1024 * 1024;
 
     bool initDatabase(const QString& dbPath);
     RouteInfo parseRoute(const QString& rawPath) const;
-    void forwardRequest(QTcpSocket* clientSocket, const QByteArray& rawRequest);
+    void forwardRequest(QTcpSocket* clientSocket, const QByteArray& rawHeaders, const QByteArray& reqBody);
+    void sendErrorResponse(QTcpSocket* socket, int statusCode, const QByteArray& message);
 
     static QString extractModel(const QByteArray& reqBody);
     static QString summarizeRequest(const QString& backend, const QString& path, const QByteArray& body);

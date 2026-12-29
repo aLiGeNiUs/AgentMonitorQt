@@ -10,6 +10,7 @@ include(GNUInstallDirs)
 
 add_executable(agent_monitor
     src/main.cpp
+    src/HttpUtil.hpp
     src/I18nManager.hpp
     src/I18nManager.cpp
     src/AppSettings.hpp
@@ -85,3 +86,8 @@ set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6sql6-sqlite")
 
 include(CPack)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

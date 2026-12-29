@@ -1,10 +1,12 @@
 #include "EventServer.hpp"
+#include "HttpUtil.hpp"
 
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSqlQuery>
 #include <QTcpSocket>
+#include <algorithm>
 #include <memory>
 
 EventServer::EventServer(QObject* parent) : QObject(parent) {
@@ -17,6 +19,10 @@ EventServer::~EventServer() {
 
 void EventServer::setAuthToken(const QString& token) {
     authToken_ = token.trimmed();
+}
+
+void EventServer::setMaxRequestBodyBytes(qint64 bytes) {
+    maxRequestBodyBytes_ = std::clamp<qint64>(bytes, 1024, 64LL * 1024 * 1024);
 }
 
 bool EventServer::initDatabase(const QString& dbPath) {
@@ -48,6 +54,9 @@ bool EventServer::initDatabase(const QString& dbPath) {
 }
 
 bool EventServer::start(quint16 port, const QString& dbPath) {
+    if (authToken_.isEmpty()) {
+        qWarning("EventServer: no auth token configured; /heartbeat and /event accept unauthenticated requests");
+    }
     if (!initDatabase(dbPath)) return false;
     return server_.listen(QHostAddress::LocalHost, port);
 }
@@ -55,6 +64,7 @@ bool EventServer::start(quint16 port, const QString& dbPath) {
 bool EventServer::isAuthorized(const QByteArray& rawHeaders) const {
     if (authToken_.isEmpty()) return true;
 
+    const QByteArray expected = authToken_.toUtf8();
     const QList<QByteArray> lines = rawHeaders.split('\n');
     for (int i = 1; i < lines.size(); ++i) {
         const QByteArray line = lines[i].trimmed();
@@ -63,52 +73,85 @@ bool EventServer::isAuthorized(const QByteArray& rawHeaders) const {
         const QByteArray key = line.left(colon).trimmed().toLower();
         const QByteArray val = line.mid(colon + 1).trimmed();
 
-        if (key == "x-monitor-token" && QString::fromUtf8(val) == authToken_) return true;
+        if (key == "x-monitor-token" && HttpUtil::constantTimeEquals(val, expected)) return true;
         if (key == "authorization" && val.startsWith("Bearer ") &&
-            QString::fromUtf8(val.mid(7).trimmed()) == authToken_) {
+            HttpUtil::constantTimeEquals(val.mid(7).trimmed(), expected)) {
             return true;
         }
     }
     return false;
 }
 
+void EventServer::sendResponse(QTcpSocket* socket, int statusCode, const QByteArray& contentType,
+                               const QByteArray& body) {
+    socket->write(HttpUtil::statusLine(statusCode) +
+                  "Content-Type: " + contentType + "\r\n"
+                  "Content-Length: " + QByteArray::number(body.size()) + "\r\n"
+                  "Connection: close\r\n\r\n" + body);
+    socket->flush();
+}
+
 void EventServer::onNewConnection() {
     while (auto* socket = server_.nextPendingConnection()) {
-        auto buffer = std::make_shared<QByteArray>();
-        auto handled = std::make_shared<bool>(false);
+        struct ConnectionState {
+            QByteArray buffer;
+            bool handled = false;
+        };
+        auto state = std::make_shared<ConnectionState>();
 
-        connect(socket, &QTcpSocket::readyRead, this, [this, socket, buffer, handled]() {
-            if (*handled) return;
-            buffer->append(socket->readAll());
-            const int headerEnd = buffer->indexOf("\r\n\r\n");
-            if (headerEnd == -1) return;
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket, state]() {
+            if (state->handled) return;
+            state->buffer.append(socket->readAll());
 
-            int contentLen = 0;
-            const QByteArray headers = buffer->left(headerEnd).toLower();
-            const int clPos = headers.indexOf("content-length:");
-            if (clPos != -1) {
-                const int lineEnd = headers.indexOf("\r\n", clPos);
-                const QByteArray val = (lineEnd == -1)
-                                           ? headers.mid(clPos + 15).trimmed()
-                                           : headers.mid(clPos + 15, lineEnd - (clPos + 15)).trimmed();
-                contentLen = val.toInt();
+            const qsizetype headerEnd = state->buffer.indexOf("\r\n\r\n");
+            if (headerEnd == -1) {
+                if (state->buffer.size() > HttpUtil::kMaxHeaderBytes) {
+                    state->handled = true;
+                    sendResponse(socket, 431, "text/plain", "Request headers too large");
+                    socket->disconnectFromHost();
+                }
+                return;
             }
-
-            if (buffer->size() >= headerEnd + 4 + contentLen) {
-                *handled = true;
-                handleHttpRequest(socket, *buffer);
+            if (headerEnd > HttpUtil::kMaxHeaderBytes) {
+                state->handled = true;
+                sendResponse(socket, 431, "text/plain", "Request headers too large");
                 socket->disconnectFromHost();
+                return;
             }
+
+            const QByteArray rawHeaders = state->buffer.left(headerEnd);
+            qint64 bodyLen = 0;
+            const QByteArray cl = HttpUtil::findHeader(rawHeaders, "content-length");
+            if (!cl.isEmpty()) {
+                bool ok = false;
+                bodyLen = cl.toLongLong(&ok);
+                if (!ok || bodyLen < 0) {
+                    state->handled = true;
+                    sendResponse(socket, 400, "text/plain", "Invalid Content-Length");
+                    socket->disconnectFromHost();
+                    return;
+                }
+                if (bodyLen > maxRequestBodyBytes_) {
+                    state->handled = true;
+                    sendResponse(socket, 413, "text/plain", "Request body too large");
+                    socket->disconnectFromHost();
+                    return;
+                }
+            }
+
+            const qsizetype bodyStart = headerEnd + 4;
+            if (state->buffer.size() < bodyStart + bodyLen) return;
+
+            state->handled = true;
+            handleHttpRequest(socket, rawHeaders, state->buffer.mid(bodyStart, bodyLen));
+            socket->disconnectFromHost();
         });
         connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
     }
 }
 
-void EventServer::handleHttpRequest(QTcpSocket* socket, const QByteArray& rawRequest) {
-    const int headerEnd = rawRequest.indexOf("\r\n\r\n");
-    const QByteArray rawHeaders = rawRequest.left(headerEnd);
-    const QByteArray body = rawRequest.mid(headerEnd + 4);
-
+void EventServer::handleHttpRequest(QTcpSocket* socket, const QByteArray& rawHeaders,
+                                    const QByteArray& body) {
     const QList<QByteArray> headerLines = rawHeaders.split('\n');
     if (headerLines.isEmpty()) return;
 
@@ -119,21 +162,24 @@ void EventServer::handleHttpRequest(QTcpSocket* socket, const QByteArray& rawReq
     const QString path = QString::fromUtf8(reqLine[1]);
 
     if (method == "GET" && path == "/health") {
-        const QByteArray resp = R"json({"status":"ok","version":"1.0.0"})json";
-        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
-                      QByteArray::number(resp.size()) + "\r\n\r\n" + resp);
+        sendResponse(socket, 200, "application/json", R"json({"status":"ok","version":"1.0.0"})json");
         return;
     }
 
     if (!isAuthorized(rawHeaders)) {
-        socket->write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\n\r\nUnauthorized");
+        sendResponse(socket, 401, "text/plain", "Unauthorized");
+        return;
+    }
+
+    if (path != "/heartbeat" && path != "/event") {
+        sendResponse(socket, 404, "text/plain", "Not Found");
         return;
     }
 
     QJsonParseError err;
     const QJsonDocument doc = QJsonDocument::fromJson(body, &err);
     if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-        socket->write("HTTP/1.1 400 Bad Request\r\nContent-Length: 12\r\n\r\nInvalid JSON");
+        sendResponse(socket, 400, "text/plain", "Invalid JSON");
         return;
     }
 
@@ -152,7 +198,7 @@ void EventServer::handleHttpRequest(QTcpSocket* socket, const QByteArray& rawReq
         info.lastSeenEpoch = QDateTime::currentSecsSinceEpoch();
 
         emit heartbeatReceived(info);
-        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}");
+        sendResponse(socket, 200, "application/json", R"json({"status":"ok"})json");
         return;
     }
 
@@ -171,9 +217,7 @@ void EventServer::handleHttpRequest(QTcpSocket* socket, const QByteArray& rawReq
         q.exec();
 
         emit eventReceived(ts, agentId, type, content);
-        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}");
+        sendResponse(socket, 200, "application/json", R"json({"status":"ok"})json");
         return;
     }
-
-    socket->write("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found");
 }

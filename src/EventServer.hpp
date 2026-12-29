@@ -4,6 +4,8 @@
 #include <QSqlDatabase>
 #include <QTcpServer>
 
+class QTcpSocket;
+
 struct RemoteAgentInfo {
     QString agentId;
     QString platform;
@@ -23,7 +25,9 @@ public:
     ~EventServer() override;
 
     void setAuthToken(const QString& token);
+    void setMaxRequestBodyBytes(qint64 bytes);
     bool start(quint16 port = 9099, const QString& dbPath = "agents_monitor.db");
+    quint16 serverPort() const { return server_.serverPort(); }
 
 signals:
     void eventReceived(const QString& ts, const QString& agentId,
@@ -37,8 +41,10 @@ private:
     QTcpServer server_;
     QSqlDatabase db_;
     QString authToken_;
+    qint64 maxRequestBodyBytes_ = 1024 * 1024;
 
     bool initDatabase(const QString& dbPath);
     bool isAuthorized(const QByteArray& rawHeaders) const;
-    void handleHttpRequest(QTcpSocket* socket, const QByteArray& rawRequest);
+    void handleHttpRequest(QTcpSocket* socket, const QByteArray& rawHeaders, const QByteArray& body);
+    void sendResponse(QTcpSocket* socket, int statusCode, const QByteArray& contentType, const QByteArray& body);
 };
