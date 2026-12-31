@@ -262,7 +262,7 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 <!-- CONTRIBUTORS_START -->
 ## 🤝 기여자
 
-- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — `LlmProxyServer` 및 `EventServer` 보안 강화(엄격한 HTTP 제한, 경로 탐색 방지, 상수 시간 토큰 비교) 및 CI용 Qt Test 자동화 테스트 스위트 추가 ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)).
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — `LlmProxyServer` 및 `EventServer` 보안 강화와 CI용 Qt Test 추가 ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)); 네이티브 Windows 지원, `Port → PID → Agent` 매핑, 프로세스 트리, 예산 가드 (`HTTP 429`), 오프라인 Trace Replay, SARIF 2.1.0 보고서, 감사 로그 (`JSON/CSV`), 자가 진단 ([PR #2](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/2)).
 
 *Pull Request를 통한 커뮤니티 기여를 환영합니다!*
 <!-- CONTRIBUTORS_END -->

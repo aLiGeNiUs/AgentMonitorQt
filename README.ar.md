@@ -264,7 +264,7 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 
 ## 🤝 المساهمون في التطوير
 
-- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — التقوية الأمنية لخادم البروكسي (`LlmProxyServer`) وخادم الأحداث (`EventServer`) وحماية محلّل HTTP ومقارنة التوكن بزمن ثابت وإضافة حزمة اختبارات `Qt Test` الآلية في CI ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)).
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — التقوية الأمنية لخادم البروكسي (`LlmProxyServer`) وخادم الأحداث (`EventServer`) وإضافة حزمة اختبارات `Qt Test` في CI ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1))؛ ودعم Windows الأصلي، خريطة المنافذ (`Port → PID → Agent`)، شجرة العمليات، حارس الميزانية (`HTTP 429`)، إعادة تشغيل التتبعات محلياً (`Trace Replay`)، تقارير `SARIF 2.1.0`، سجل التدقيق (`JSON/CSV`)، ونافذة التشخيص الذاتي ([PR #2](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/2)).
 
 *نرحّب بجميع المساهمات المفتوحة المصدر عبر Pull Requests!*
 

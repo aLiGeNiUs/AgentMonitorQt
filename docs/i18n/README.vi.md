@@ -262,7 +262,7 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 <!-- CONTRIBUTORS_START -->
 ## 🤝 Người đóng góp
 
-- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — Tăng cường bảo mật cho `LlmProxyServer` & `EventServer` (giới hạn HTTP nghiêm ngặt, chống path traversal, so sánh token thời gian hằng) và bổ sung bộ kiểm thử tự động Qt Test trên CI ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)).
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — Tăng cường bảo mật `LlmProxyServer` & `EventServer` + bộ kiểm thử Qt Test trên CI ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)); hỗ trợ Windows gốc, ánh xạ `Port → PID → Agent`, cây tiến trình, Budget Guard (`HTTP 429`), Trace Replay ngoại tuyến, báo cáo SARIF 2.1.0, nhật ký kiểm toán (`JSON/CSV`) và tự kiểm tra ([PR #2](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/2)).
 
 *Rất hoan nghênh đóng góp từ cộng đồng qua Pull Requests!*
 <!-- CONTRIBUTORS_END -->

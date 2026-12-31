@@ -262,7 +262,7 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 <!-- CONTRIBUTORS_START -->
 ## 🤝 Contribuidores
 
-- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — Reforço de segurança de `LlmProxyServer` e `EventServer` (limites HTTP, proteção contra path traversal, comparação em tempo constante) e suíte automatizada Qt Test no CI ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)).
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — Reforço de segurança de `LlmProxyServer` e `EventServer` + suíte Qt Test no CI ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)); suporte nativo ao Windows, mapeamento `Port → PID → Agent`, árvore de processos, Budget Guard (`HTTP 429`), Trace Replay offline, relatórios SARIF 2.1.0, log de auditoria (`JSON/CSV`) e autoverificação ([PR #2](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/2)).
 
 *Contribuições da comunidade via Pull Requests são muito bem-vindas!*
 <!-- CONTRIBUTORS_END -->

@@ -262,7 +262,7 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 <!-- CONTRIBUTORS_START -->
 ## 🤝 Contributors
 
-- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — Security hardening of `LlmProxyServer` & `EventServer` (strict HTTP bounds, path-traversal protection, `chunked`/`100-continue`, constant-time token comparison, isolated SQLite connections) and the automated Qt Test suite in CI ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)).
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — Security hardening of `LlmProxyServer` & `EventServer` + automated Qt Test suite in CI ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)); Native Windows support (Win32 process monitor, `.ico` resource, MSVC CI), `Port → PID → Agent` mapping, process tree grouping, Budget Guard (`HTTP 429`), offline Trace Replay, SAST/SARIF 2.1.0 secret findings, exportable Audit Log (JSON/CSV), and Self-Check diagnostics ([PR #2](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/2)).
 
 *Community contributions are welcome via Pull Requests!*
 <!-- CONTRIBUTORS_END -->

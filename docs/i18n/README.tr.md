@@ -262,7 +262,7 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 <!-- CONTRIBUTORS_START -->
 ## 🤝 Katkıda Bulunanlar
 
-- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — `LlmProxyServer` ve `EventServer` güvenlik sıkılaştırması (HTTP sınırları, dizin aşımı koruması, sabit zamanlı token karşılaştırması) ve CI için otomatik Qt Test paketi ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)).
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — `LlmProxyServer` ve `EventServer` güvenlik sıkılaştırması + CI Qt Test paketi ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)); yerel Windows desteği, `Port → PID → Agent` eşlemesi, işlem ağacı, Bütçe Koruması (`HTTP 429`), çevrimdışı Trace Replay, SARIF 2.1.0 raporları, denetim günlüğü (`JSON/CSV`) ve öz denetim ([PR #2](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/2)).
 
 *Pull Request aracılığıyla topluluk katkılarını memnuniyetle karşılıyoruz!*
 <!-- CONTRIBUTORS_END -->

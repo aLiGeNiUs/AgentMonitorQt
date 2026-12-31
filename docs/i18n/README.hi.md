@@ -262,7 +262,7 @@ reporter.report_event("tool_call", "Step 1/5 completed")
 <!-- CONTRIBUTORS_START -->
 ## 🤝 योगदानकर्ता
 
-- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — `LlmProxyServer` और `EventServer` की सुरक्षा मजबूती (HTTP सीमाएँ, पाथ-ट्रैवर्सल सुरक्षा, कॉन्स्टेंट-टाइम टोकन सत्यापन) और CI में स्वचालित Qt Test सूट ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1))।
+- **[@DonAdnan2002](https://github.com/DonAdnan2002)** — `LlmProxyServer` व `EventServer` सुरक्षा मजबूती और CI में Qt Test सूट ([PR #1](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/1)); नेटिव Windows सपोर्ट, `Port → PID → Agent` मैपिंग, प्रोसेस ट्री, बजट गार्ड (`HTTP 429`), ऑफ़लाइन ट्रेस रीप्ले, SARIF 2.1.0 रिपोर्ट, ऑडिट लॉग (`JSON/CSV`) और सिस्टम स्व-जाँच ([PR #2](https://github.com/aLiGeNiUs/AgentMonitorQt/pull/2))।
 
 *Pull Requests के माध्यम से समुदाय के योगदान का स्वागत है!*
 <!-- CONTRIBUTORS_END -->
