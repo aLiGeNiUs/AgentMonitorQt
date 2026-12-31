@@ -1,4 +1,4 @@
-name: Build & Publish Release (.deb)
+name: Build & Publish Cross-Platform Release
 
 on:
   push:
@@ -6,10 +6,8 @@ on:
       - 'v*'
 
 jobs:
-  release-deb:
+  build-linux:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -18,11 +16,96 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build dpkg-dev qt6-base-dev libqt6sql6-sqlite
 
+      - name: Run Unit Tests
+        run: |
+          cmake -B build-tests -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=ON
+          cmake --build build-tests
+          ctest --test-dir build-tests --output-on-failure
+
       - name: Build & Package .deb
         run: |
           chmod +x build_deb.sh
           ./build_deb.sh
-          cd dist && sha256sum *.deb > SHA256SUMS.txt
+
+      - name: Upload Linux Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*.deb
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt6 (MSVC 2022 64-bit)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: 'win64_msvc2022_64'
+          cache: true
+
+      - name: Configure & Build
+        run: |
+          cmake -B build -A x64 -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
+          cmake --build build --config Release
+
+      - name: Run Unit Tests
+        run: |
+          $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
+          ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package Portable Windows ZIP
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $stage = "dist_win\AgentMonitorQt-$tag-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          $exe = Get-ChildItem -Path build -Filter "agent_monitor.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "agent_monitor.exe not found in build output" }
+          Copy-Item $exe.FullName -Destination $stage
+
+          foreach ($doc in @("README.md", "README.ar.md", "LICENSE")) {
+            if (Test-Path $doc) { Copy-Item $doc -Destination $stage }
+          }
+
+          $windeployqt = Join-Path $env:QT_ROOT_DIR "bin\windeployqt.exe"
+          & $windeployqt --release --compiler-runtime --no-translations (Join-Path $stage "agent_monitor.exe")
+
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          $zipPath = "dist\AgentMonitorQt-$tag-windows-x64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*.zip
+
+  publish-release:
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download All Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Include Matching PDF Manual & Generate SHA256SUMS
+        run: |
+          MANUAL="docs/AgentMonitorQt_Manual_${GITHUB_REF_NAME}.pdf"
+          if [ -f "$MANUAL" ]; then
+            cp "$MANUAL" release-assets/
+          fi
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Detect Pre-Release Tag
         id: tagcheck
@@ -39,5 +122,7 @@ jobs:
           prerelease: ${{ steps.tagcheck.outputs.is_prerelease }}
           generate_release_notes: true
           files: |
-            dist/*.deb
-            dist/SHA256SUMS.txt
+            release-assets/*.deb
+            release-assets/*.zip
+            release-assets/*.pdf
+            release-assets/SHA256SUMS.txt
