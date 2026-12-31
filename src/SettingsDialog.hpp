@@ -37,6 +37,10 @@ private:
     QSpinBox* loopThresholdSpin_ = nullptr;
     QSpinBox* loopWindowSpin_ = nullptr;
     QCheckBox* blockLoopsChk_ = nullptr;
+    QCheckBox* budgetChk_ = nullptr;
+    QSpinBox* budgetReqSpin_ = nullptr;
+    QSpinBox* budgetTokSpin_ = nullptr;
+    QSpinBox* budgetWinSpin_ = nullptr;
     QLineEdit* cloudTokenEdit_ = nullptr;
     QSpinBox* cloudTimeoutSpin_ = nullptr;
 

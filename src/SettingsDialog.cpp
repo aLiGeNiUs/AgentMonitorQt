@@ -173,6 +173,41 @@ SettingsDialog::SettingsDialog(const AppConfig& current, QWidget* parent)
     guardForm->addRow(blockLoopsChk_);
     secLayout->addWidget(guardGroup);
 
+    auto* budgetGroup = new QGroupBox(T("set_grp_budget"), tabSec);
+    auto* budgetForm = new QFormLayout(budgetGroup);
+    setupForm(budgetForm);
+
+    budgetChk_ = new QCheckBox(T("set_chk_budget"), budgetGroup);
+    budgetChk_->setChecked(current.budgetEnabled);
+
+    budgetReqSpin_ = new QSpinBox(budgetGroup);
+    budgetReqSpin_->setLocale(QLocale::c());
+    budgetReqSpin_->setLayoutDirection(Qt::LeftToRight);
+    budgetReqSpin_->setRange(0, 100000);
+    budgetReqSpin_->setSpecialValueText(QStringLiteral("∞"));
+    budgetReqSpin_->setValue(current.budgetMaxRequests);
+
+    budgetTokSpin_ = new QSpinBox(budgetGroup);
+    budgetTokSpin_->setLocale(QLocale::c());
+    budgetTokSpin_->setLayoutDirection(Qt::LeftToRight);
+    budgetTokSpin_->setRange(0, 1000000000);
+    budgetTokSpin_->setSingleStep(1000);
+    budgetTokSpin_->setSpecialValueText(QStringLiteral("∞"));
+    budgetTokSpin_->setValue(static_cast<int>(qMin<qint64>(current.budgetMaxTokens, 1000000000)));
+
+    budgetWinSpin_ = new QSpinBox(budgetGroup);
+    budgetWinSpin_->setLocale(QLocale::c());
+    budgetWinSpin_->setLayoutDirection(Qt::LeftToRight);
+    budgetWinSpin_->setRange(10, 86400);
+    budgetWinSpin_->setSuffix(" s");
+    budgetWinSpin_->setValue(current.budgetWindowSec);
+
+    budgetForm->addRow(budgetChk_);
+    budgetForm->addRow(T("set_lbl_budget_req"), budgetReqSpin_);
+    budgetForm->addRow(T("set_lbl_budget_tok"), budgetTokSpin_);
+    budgetForm->addRow(T("set_lbl_budget_win"), budgetWinSpin_);
+    secLayout->addWidget(budgetGroup);
+
     auto* cloudGroup = new QGroupBox(T("set_grp_cloud"), tabSec);
     auto* cloudForm = new QFormLayout(cloudGroup);
     setupForm(cloudForm);
@@ -283,6 +318,10 @@ AppConfig SettingsDialog::resultConfig() const {
     cfg.loopThreshold = loopThresholdSpin_->value();
     cfg.loopWindowSec = loopWindowSpin_->value();
     cfg.blockLoops = blockLoopsChk_->isChecked();
+    cfg.budgetEnabled = budgetChk_->isChecked();
+    cfg.budgetMaxRequests = budgetReqSpin_->value();
+    cfg.budgetMaxTokens = budgetTokSpin_->value();
+    cfg.budgetWindowSec = budgetWinSpin_->value();
     cfg.cloudAuthToken = cloudTokenEdit_->text().trimmed();
     cfg.cloudTimeoutSec = cloudTimeoutSpin_->value();
     return cfg;

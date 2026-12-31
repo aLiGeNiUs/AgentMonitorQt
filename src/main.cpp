@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFont>
+#include <QIcon>
 #include <QStandardPaths>
 #include <QStyleFactory>
 
@@ -14,6 +15,7 @@ int main(int argc, char* argv[]) {
     app.setApplicationName("agent_monitor");
     app.setApplicationVersion("1.0.0");
     app.setDesktopFileName("agent_monitor");
+    app.setWindowIcon(QIcon(":/packaging/agent_monitor.ico"));
 
     app.setStyle(QStyleFactory::create("Fusion"));
 

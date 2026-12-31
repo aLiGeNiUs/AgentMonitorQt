@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AppSettings.hpp"
+#include "AuditLog.hpp"
 #include "DbRetentionManager.hpp"
 #include "EventServer.hpp"
 #include "GpuMonitor.hpp"
@@ -26,6 +27,8 @@
 #include <QTableWidget>
 #include <QTimer>
 
+class PortsWidget;
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -43,12 +46,14 @@ private slots:
                          const QString& eventType, const QString& payload);
     void onRemoteHeartbeat(const RemoteAgentInfo& info);
     void onLoopDetected(const QString& agentId, int repeatCount, bool blocked);
+    void onBudgetExceeded(const QString& agentId, int usedRequests, qint64 usedTokens);
     void onGpuUpdated(const GpuTelemetry& info);
     void killSelectedAgent();
     void exportStatistics();
     void toggleTheme();
     void openSettings();
     void openConnectDialog();
+    void openSelfCheck();
     void onTrayActivated(QSystemTrayIcon::ActivationReason reason);
 
 private:
@@ -68,6 +73,7 @@ private:
 
     QString dbPath_ = "agents_monitor.db";
     AppConfig config_;
+    AuditLog auditLog_;
 
     ProcMonitor procMonitor_;
     GpuMonitor gpuMonitor_;
@@ -85,6 +91,7 @@ private:
     QPushButton* connectBtn_ = nullptr;
     QComboBox* langCombo_ = nullptr;
     QPushButton* themeBtn_ = nullptr;
+    QPushButton* selfCheckBtn_ = nullptr;
     QPushButton* settingsBtn_ = nullptr;
     QPushButton* exportBtn_ = nullptr;
 
@@ -115,6 +122,7 @@ private:
     QPlainTextEdit* traceView_ = nullptr;
     LogHighlighter* logHighlighter_ = nullptr;
     TraceHistoryWidget* historyWidget_ = nullptr;
+    PortsWidget* portsWidget_ = nullptr;
     QLabel* signatureLabel_ = nullptr;
 
     // Runtime state

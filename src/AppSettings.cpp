@@ -42,6 +42,10 @@ AppConfig AppSettings::load() {
     cfg.loopThreshold = s.value("security/loopThreshold", cfg.loopThreshold).toInt();
     cfg.loopWindowSec = s.value("security/loopWindowSec", cfg.loopWindowSec).toInt();
     cfg.blockLoops = s.value("security/blockLoops", cfg.blockLoops).toBool();
+    cfg.budgetEnabled = s.value("budget/enabled", cfg.budgetEnabled).toBool();
+    cfg.budgetMaxRequests = s.value("budget/maxRequests", cfg.budgetMaxRequests).toInt();
+    cfg.budgetMaxTokens = s.value("budget/maxTokens", cfg.budgetMaxTokens).toLongLong();
+    cfg.budgetWindowSec = s.value("budget/windowSec", cfg.budgetWindowSec).toInt();
     cfg.cloudAuthToken = s.value("cloud/authToken", cfg.cloudAuthToken).toString().trimmed();
     cfg.cloudTimeoutSec = s.value("cloud/timeoutSec", cfg.cloudTimeoutSec).toInt();
 
@@ -75,6 +79,10 @@ void AppSettings::save(const AppConfig& cfg) {
     s.setValue("security/loopThreshold", cfg.loopThreshold);
     s.setValue("security/loopWindowSec", cfg.loopWindowSec);
     s.setValue("security/blockLoops", cfg.blockLoops);
+    s.setValue("budget/enabled", cfg.budgetEnabled);
+    s.setValue("budget/maxRequests", cfg.budgetMaxRequests);
+    s.setValue("budget/maxTokens", cfg.budgetMaxTokens);
+    s.setValue("budget/windowSec", cfg.budgetWindowSec);
     s.setValue("cloud/authToken", cfg.cloudAuthToken);
     s.setValue("cloud/timeoutSec", cfg.cloudTimeoutSec);
     s.sync();

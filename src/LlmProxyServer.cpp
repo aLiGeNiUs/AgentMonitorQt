@@ -12,6 +12,7 @@
 #include <QSqlQuery>
 #include <QTcpSocket>
 #include <QUrl>
+#include <QVariant>
 #include <algorithm>
 #include <memory>
 
@@ -27,11 +28,21 @@ QString cappedForStorage(const QString& text) {
 } // namespace
 
 LlmProxyServer::LlmProxyServer(QObject* parent) : QObject(parent) {
+    connName_ = QStringLiteral("llm_proxy_db_%1").arg(reinterpret_cast<quintptr>(this), 0, 16);
     connect(&server_, &QTcpServer::newConnection, this, &LlmProxyServer::onNewConnection);
 }
 
 LlmProxyServer::~LlmProxyServer() {
+    stop();
+}
+
+void LlmProxyServer::stop() {
+    if (server_.isListening()) server_.close();
     if (db_.isOpen()) db_.close();
+    if (!connName_.isEmpty() && QSqlDatabase::contains(connName_)) {
+        db_ = QSqlDatabase();
+        QSqlDatabase::removeDatabase(connName_);
+    }
 }
 
 void LlmProxyServer::clearBackends() {
@@ -52,6 +63,8 @@ void LlmProxyServer::setDefaultBackend(const QString& name) {
 
 QStringList LlmProxyServer::backendNames() const {
     QStringList names = backends_.keys();
+    names << QStringLiteral("replay");
+    names.removeDuplicates();
     names.sort();
     return names;
 }
@@ -60,16 +73,19 @@ void LlmProxyServer::configureSecurity(bool redactSecrets, int loopThreshold, in
     guard_.configure(redactSecrets, loopThreshold, loopWindowSec, blockLoops);
 }
 
+void LlmProxyServer::configureBudget(bool enabled, int maxRequestsPerWindow, qint64 maxTokensPerWindow, int windowSec) {
+    budget_.configure(enabled, maxRequestsPerWindow, maxTokensPerWindow, windowSec);
+}
+
 void LlmProxyServer::setMaxRequestBodyBytes(qint64 bytes) {
     maxRequestBodyBytes_ = std::clamp<qint64>(bytes, 1024, 1024LL * 1024 * 1024);
 }
 
 bool LlmProxyServer::initDatabase(const QString& dbPath) {
-    const QString connName = "llm_proxy_db";
-    if (QSqlDatabase::contains(connName)) {
-        db_ = QSqlDatabase::database(connName);
+    if (QSqlDatabase::contains(connName_)) {
+        db_ = QSqlDatabase::database(connName_);
     } else {
-        db_ = QSqlDatabase::addDatabase("QSQLITE", connName);
+        db_ = QSqlDatabase::addDatabase("QSQLITE", connName_);
         db_.setDatabaseName(dbPath);
     }
     if (!db_.open()) return false;
@@ -100,6 +116,20 @@ bool LlmProxyServer::initDatabase(const QString& dbPath) {
         )
     )sql");
     q.exec("CREATE INDEX IF NOT EXISTS idx_traces_agent_ts ON llm_traces(agent_id, ts DESC);");
+
+    q.exec(R"sql(
+        CREATE TABLE IF NOT EXISTS secret_findings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            trace_id INTEGER,
+            ts TEXT,
+            agent_id TEXT,
+            backend TEXT,
+            rule_id TEXT,
+            line INTEGER,
+            snippet TEXT
+        )
+    )sql");
+    q.exec("CREATE INDEX IF NOT EXISTS idx_findings_ts ON secret_findings(ts DESC);");
     return ok;
 }
 
@@ -133,6 +163,11 @@ LlmProxyServer::RouteInfo LlmProxyServer::parseRoute(const QString& rawPath) con
 
         if (backends_.contains(lowerSeg)) {
             info.backendName = lowerSeg;
+            info.upstreamPath = (nextSlash == -1) ? "/" : p.mid(nextSlash);
+            return info;
+        }
+        if (lowerSeg == QLatin1String("replay")) {
+            info.backendName = QStringLiteral("replay");
             info.upstreamPath = (nextSlash == -1) ? "/" : p.mid(nextSlash);
             return info;
         }
@@ -264,6 +299,10 @@ void LlmProxyServer::forwardRequest(QTcpSocket* clientSocket, const QByteArray& 
     const QString rawPath = QString::fromUtf8(rawTarget);
 
     RouteInfo route = parseRoute(rawPath);
+    if (route.backendName == QLatin1String("replay")) {
+        handleReplay(clientSocket, route, reqBody);
+        return;
+    }
     if (!backends_.contains(route.backendName)) {
         const QByteArray body = "Unknown backend";
         clientSocket->write(HttpUtil::statusLine(404) +
@@ -306,6 +345,19 @@ void LlmProxyServer::forwardRequest(QTcpSocket* clientSocket, const QByteArray& 
     }
 
     const QString model = extractModel(reqBody);
+
+    if (!budget_.checkAndRecordRequest(route.agentId)) {
+        const BudgetUsage used = budget_.usage(route.agentId);
+        emit budgetExceeded(route.agentId, used.requests, used.tokens);
+        const QByteArray errJson = R"json({"error":{"message":"AgentMonitor Budget Guard blocked request: agent exceeded its request/token budget","type":"budget_exceeded"}})json";
+        clientSocket->write(HttpUtil::statusLine(429) +
+                            "Content-Type: application/json\r\n"
+                            "Content-Length: " + QByteArray::number(errJson.size()) + "\r\n"
+                            "Connection: close\r\n\r\n" + errJson);
+        clientSocket->flush();
+        clientSocket->disconnectFromHost();
+        return;
+    }
 
     if (method == "POST" && !reqBody.isEmpty()) {
         const LoopCheckResult lc = guard_.recordAndCheckLoop(route.agentId, model, reqBody);
@@ -395,12 +447,14 @@ void LlmProxyServer::forwardRequest(QTcpSocket* clientSocket, const QByteArray& 
         const QDateTime now = QDateTime::currentDateTime();
 
         ParsedResponse parsed = parseResponseBody(*capturedResp);
+        budget_.recordTokens(route.agentId, parsed.promptTokens + parsed.completionTokens);
         parsed.fullText = guard_.redactText(parsed.fullText);
         const QByteArray safeRawResp = guard_.redactBytes(*capturedResp);
 
         const qint64 savedId = saveTraceToDb(
             now.toString(Qt::ISODate), route.agentId, route.backendName, model,
-            route.upstreamPath, statusCode, elapsedMs, parsed, safeReqForLog, safeRawResp
+            route.upstreamPath, statusCode, elapsedMs, parsed, safeReqForLog, safeRawResp,
+            *capturedResp
         );
 
         if (savedId > 0) {
@@ -425,6 +479,71 @@ void LlmProxyServer::forwardRequest(QTcpSocket* clientSocket, const QByteArray& 
         }
         reply->deleteLater();
     });
+}
+
+void LlmProxyServer::handleReplay(QTcpSocket* clientSocket, const RouteInfo& route, const QByteArray& reqBody) {
+    struct StoredTrace {
+        qint64 id = 0;
+        int status = 200;
+        QByteArray raw;
+    };
+
+    StoredTrace stored;
+    if (db_.isOpen()) {
+        const QString model = extractModel(reqBody);
+        const QString base =
+            "SELECT id, COALESCE(status_code, 200), COALESCE(raw_response, '') FROM llm_traces "
+            "WHERE backend != 'replay' AND raw_response IS NOT NULL AND raw_response != '' ";
+
+        auto tryQuery = [&](const QString& sql, const QVariantList& binds) -> bool {
+            QSqlQuery q(db_);
+            q.prepare(sql);
+            for (const auto& b : binds) q.addBindValue(b);
+            if (q.exec() && q.next()) {
+                stored.id = q.value(0).toLongLong();
+                stored.status = q.value(1).toInt();
+                stored.raw = q.value(2).toByteArray();
+                return true;
+            }
+            return false;
+        };
+
+        bool found = false;
+        if (model != QLatin1String("unknown")) {
+            found = tryQuery(base + "AND agent_id = ? AND model = ? ORDER BY id DESC LIMIT 1;",
+                             {route.agentId, model});
+        }
+        if (!found) {
+            found = tryQuery(base + "AND agent_id = ? ORDER BY id DESC LIMIT 1;", {route.agentId});
+        }
+        if (!found) {
+            tryQuery(base + "ORDER BY id DESC LIMIT 1;", {});
+        }
+    }
+
+    const QString ts = QDateTime::currentDateTime().toString("HH:mm:ss");
+    if (stored.id <= 0) {
+        const QByteArray errJson =
+            R"json({"error":{"message":"No stored trace available for replay","type":"replay_not_found"}})json";
+        clientSocket->write(HttpUtil::statusLine(404) +
+                            "Content-Type: application/json\r\n"
+                            "Content-Length: " + QByteArray::number(errJson.size()) + "\r\n"
+                            "Connection: close\r\n\r\n" + errJson);
+        clientSocket->flush();
+        clientSocket->disconnectFromHost();
+        emit traceCaptured(ts, route.agentId, "replay", "No stored trace available for replay");
+        return;
+    }
+
+    const int status = stored.status > 0 ? stored.status : 200;
+    clientSocket->write(HttpUtil::statusLine(status) +
+                        "Content-Type: application/json\r\n"
+                        "Content-Length: " + QByteArray::number(stored.raw.size()) + "\r\n"
+                        "Connection: close\r\n\r\n" + stored.raw);
+    clientSocket->flush();
+    clientSocket->disconnectFromHost();
+    emit traceCaptured(ts, route.agentId, "replay",
+                       QString("Replayed stored trace #%1 (%2 bytes)").arg(stored.id).arg(stored.raw.size()));
 }
 
 QString LlmProxyServer::extractModel(const QByteArray& reqBody) {
@@ -504,7 +623,8 @@ qint64 LlmProxyServer::saveTraceToDb(const QString& isoTs, const QString& agentI
                                      const QString& backend, const QString& model,
                                      const QString& path, int statusCode, qint64 elapsedMs,
                                      const ParsedResponse& parsed, const QByteArray& reqBody,
-                                     const QByteArray& rawResp) {
+                                     const QByteArray& rawResp,
+                                     const QByteArray& rawUnredactedResp) {
     if (!db_.isOpen()) return -1;
 
     QSqlQuery q(db_);
@@ -530,5 +650,47 @@ qint64 LlmProxyServer::saveTraceToDb(const QString& isoTs, const QString& agentI
     q.addBindValue(cappedForStorage(QString::fromUtf8(rawResp)));
 
     if (!q.exec()) return -1;
-    return q.lastInsertId().toLongLong();
+    const qint64 traceId = q.lastInsertId().toLongLong();
+    saveSecretFindings(traceId, isoTs, agentId, backend, rawUnredactedResp);
+    return traceId;
+}
+
+void LlmProxyServer::saveSecretFindings(qint64 traceId, const QString& isoTs, const QString& agentId,
+                                        const QString& backend, const QByteArray& rawUnredactedResp) {
+    if (!db_.isOpen() || rawUnredactedResp.isEmpty()) return;
+
+    const QString text = QString::fromUtf8(rawUnredactedResp);
+    const QVector<SecretMatch> matches = guard_.findSecrets(text);
+    if (matches.isEmpty()) return;
+
+    QSqlQuery q(db_);
+    q.prepare("INSERT INTO secret_findings (trace_id, ts, agent_id, backend, rule_id, line, snippet) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?)");
+
+    QStringList ruleIds;
+    for (const SecretMatch& m : matches) {
+        const QString before = text.left(m.start);
+        const int line = static_cast<int>(before.count('\n')) + 1;
+
+        const int lineStart = before.lastIndexOf('\n') + 1;
+        int lineEnd = text.indexOf('\n', m.start + m.length);
+        if (lineEnd == -1) lineEnd = static_cast<int>(text.size());
+        const QString snippetLine = text.mid(lineStart, lineEnd - lineStart);
+        const QString safeSnippet = guard_.redactText(snippetLine).trimmed().left(240);
+
+        q.addBindValue(traceId);
+        q.addBindValue(isoTs);
+        q.addBindValue(agentId);
+        q.addBindValue(backend);
+        q.addBindValue(m.ruleId);
+        q.addBindValue(line);
+        q.addBindValue(safeSnippet);
+        q.exec();
+
+        if (!ruleIds.contains(m.ruleId)) ruleIds << m.ruleId;
+    }
+
+    emit traceCaptured(QDateTime::currentDateTime().toString("HH:mm:ss"), agentId, "sast",
+                       QString("%1 potential secret(s) in response [%2]")
+                           .arg(matches.size()).arg(ruleIds.join(", ")));
 }

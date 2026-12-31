@@ -1,6 +1,9 @@
 #include "MainWindow.hpp"
 #include "AgentConnectDialog.hpp"
 #include "I18nManager.hpp"
+#include "PortsWidget.hpp"
+#include "SarifExporter.hpp"
+#include "SelfCheckDialog.hpp"
 #include "SettingsDialog.hpp"
 #include "StatsExporter.hpp"
 #include "ThemeManager.hpp"
@@ -23,9 +26,63 @@
 #include <QStyle>
 #include <QVBoxLayout>
 
+namespace {
+
+QVector<QPair<AgentProcess, int>> orderByProcessTree(const QVector<AgentProcess>& procs) {
+    const int n = procs.size();
+    QHash<int, int> indexByPid;
+    for (int i = 0; i < n; ++i) indexByPid.insert(procs[i].pid, i);
+
+    QVector<int> parentIdx(n, -1);
+    for (int i = 0; i < n; ++i) {
+        const auto it = indexByPid.constFind(procs[i].parentPid);
+        if (it != indexByPid.constEnd() && it.value() != i) parentIdx[i] = it.value();
+    }
+
+    // Break any parent cycles left by PID reuse so the graph stays a forest.
+    for (int i = 0; i < n; ++i) {
+        int cur = i;
+        QSet<int> seen;
+        while (cur != -1) {
+            if (seen.contains(cur)) {
+                parentIdx[cur] = -1;
+                break;
+            }
+            seen.insert(cur);
+            cur = parentIdx[cur];
+        }
+    }
+
+    QHash<int, QVector<int>> children;
+    QVector<int> roots;
+    for (int i = 0; i < n; ++i) {
+        if (parentIdx[i] == -1) roots.push_back(i);
+        else children[parentIdx[i]].push_back(i);
+    }
+
+    QVector<QPair<AgentProcess, int>> out;
+    out.reserve(n);
+    struct Frame { int idx; int depth; };
+    QVector<Frame> stack;
+    for (int r = roots.size() - 1; r >= 0; --r) stack.push_back({roots[r], 0});
+    while (!stack.isEmpty()) {
+        const Frame f = stack.takeLast();
+        out.push_back({procs[f.idx], f.depth});
+        const auto chIt = children.constFind(f.idx);
+        if (chIt != children.constEnd()) {
+            const QVector<int>& ch = chIt.value();
+            for (int c = ch.size() - 1; c >= 0; --c) stack.push_back({ch[c], f.depth + 1});
+        }
+    }
+    return out;
+}
+
+} // namespace
+
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent),
       config_(AppSettings::load()),
+      auditLog_(dbPath_),
       procMonitor_(config_.agentKeywords, config_.ignoreKeywords),
       gpuMonitor_(this),
       eventServer_(this),
@@ -50,6 +107,7 @@ MainWindow::MainWindow(QWidget* parent)
     // 2. Multi-Backend LLM Reverse Proxy (Port 8888)
     connect(&llmProxy_, &LlmProxyServer::traceCaptured, this, &MainWindow::onEventReceived);
     connect(&llmProxy_, &LlmProxyServer::loopDetected, this, &MainWindow::onLoopDetected);
+    connect(&llmProxy_, &LlmProxyServer::budgetExceeded, this, &MainWindow::onBudgetExceeded);
     connect(&llmProxy_, &LlmProxyServer::traceSaved, this, [this]() {
         refreshDbKpis();
         if (rightTabs_->currentWidget() == historyWidget_) {
@@ -167,6 +225,9 @@ void MainWindow::buildUi() {
     themeBtn_->setObjectName("themeBtn");
     connect(themeBtn_, &QPushButton::clicked, this, &MainWindow::toggleTheme);
 
+    selfCheckBtn_ = new QPushButton(headerBar);
+    connect(selfCheckBtn_, &QPushButton::clicked, this, &MainWindow::openSelfCheck);
+
     settingsBtn_ = new QPushButton(headerBar);
     connect(settingsBtn_, &QPushButton::clicked, this, &MainWindow::openSettings);
 
@@ -183,6 +244,7 @@ void MainWindow::buildUi() {
     headerLayout->addWidget(connectBtn_);
     headerLayout->addWidget(langCombo_);
     headerLayout->addWidget(themeBtn_);
+    headerLayout->addWidget(selfCheckBtn_);
     headerLayout->addWidget(settingsBtn_);
     headerLayout->addWidget(exportBtn_);
 
@@ -274,13 +336,17 @@ void MainWindow::buildUi() {
     liveLayout->addWidget(traceView_);
 
     historyWidget_ = new TraceHistoryWidget(dbPath_, rightTabs_);
+    portsWidget_ = new PortsWidget(rightTabs_);
 
     rightTabs_->addTab(liveTab, "");
     rightTabs_->addTab(historyWidget_, "");
+    rightTabs_->addTab(portsWidget_, "");
 
     connect(rightTabs_, &QTabWidget::currentChanged, this, [this](int index) {
         if (rightTabs_->widget(index) == historyWidget_) {
             historyWidget_->reload();
+        } else if (rightTabs_->widget(index) == portsWidget_) {
+            portsWidget_->refresh();
         }
     });
 
@@ -341,6 +407,8 @@ void MainWindow::applyAppearanceAndLanguage() {
     titleLbl_->setText(T("app_title"));
     connectBtn_->setText("🔗 " + T("connect_btn"));
     themeBtn_->setText(config_.darkMode ? ("☀ " + T("theme_light_btn")) : ("☾ " + T("theme_dark_btn")));
+    selfCheckBtn_->setText("🩺 " + T("selfcheck_btn"));
+    selfCheckBtn_->setToolTip(T("selfcheck_title"));
     settingsBtn_->setText("⚙ " + T("settings_btn"));
     exportBtn_->setText("⬇ " + T("export_btn"));
 
@@ -368,6 +436,7 @@ void MainWindow::applyAppearanceAndLanguage() {
     // 6. Retranslate Tabs & Live Stream
     rightTabs_->setTabText(0, T("tab_live"));
     rightTabs_->setTabText(1, T("tab_history"));
+    rightTabs_->setTabText(2, T("tab_ports"));
     btnShowAll_->setText(T("show_all_btn"));
     btnClear_->setText(T("clear_btn"));
     detailHeader_->setText(selectedAgent_.isEmpty()
@@ -380,6 +449,9 @@ void MainWindow::applyAppearanceAndLanguage() {
     // 7. Retranslate History Widget
     if (historyWidget_) {
         historyWidget_->applyLanguage(lang);
+    }
+    if (portsWidget_) {
+        portsWidget_->applyLanguage(lang);
     }
 
     // 8. Retranslate System Tray & StatusBar
@@ -428,6 +500,12 @@ void MainWindow::applyConfig(bool initialLoad) {
     llmProxy_.setDefaultBackend(config_.defaultBackend);
     llmProxy_.configureSecurity(config_.redactSecrets, config_.loopThreshold,
                                 config_.loopWindowSec, config_.blockLoops);
+    llmProxy_.configureBudget(config_.budgetEnabled, config_.budgetMaxRequests,
+                              config_.budgetMaxTokens, config_.budgetWindowSec);
+
+    if (portsWidget_) {
+        portsWidget_->setConfig(config_.agentKeywords, config_.ignoreKeywords, 8888, 9099);
+    }
 
     if (historyWidget_) {
         historyWidget_->setBackends(llmProxy_.backendNames());
@@ -466,9 +544,12 @@ void MainWindow::setupSystemTray() {
     if (!QSystemTrayIcon::isSystemTrayAvailable()) return;
 
     trayIcon_ = new QSystemTrayIcon(this);
-    const QIcon icon = QIcon::fromTheme("agent_monitor",
-                                        QIcon::fromTheme("utilities-system-monitor",
-                                                         style()->standardIcon(QStyle::SP_ComputerIcon)));
+    const QIcon appIcon = windowIcon();
+    const QIcon icon = !appIcon.isNull()
+                           ? appIcon
+                           : QIcon::fromTheme("agent_monitor",
+                                              QIcon::fromTheme("utilities-system-monitor",
+                                                               style()->standardIcon(QStyle::SP_ComputerIcon)));
     trayIcon_->setIcon(icon);
 
     auto* trayMenu = new QMenu(this);
@@ -547,6 +628,8 @@ void MainWindow::onRemoteHeartbeat(const RemoteAgentInfo& info) {
                                 .arg(info.agentId, info.platform)
                                 .arg(info.gpuVramMb, 0, 'f', 0);
         traceView_->appendPlainText(msg);
+        auditLog_.append("cloud", info.agentId, "heartbeat_new",
+                         QString("platform=%1 host=%2").arg(info.platform, info.host));
         notifyUser(I18nManager::tr(config_.language, "alert_cloud_conn_title"),
                    msg, QSystemTrayIcon::Information);
         refreshProcesses();
@@ -566,6 +649,8 @@ void MainWindow::pruneOfflineCloudAgents() {
         const QString msg = I18nManager::tr(config_.language, "alert_cloud_disc_msg")
                                 .arg(old.agentId, old.platform).arg(config_.cloudTimeoutSec);
         traceView_->appendPlainText("[ALERT] " + msg);
+        auditLog_.append("cloud", old.agentId, "offline",
+                         QString("platform=%1 timeout=%2s").arg(old.platform).arg(config_.cloudTimeoutSec));
         notifyUser(I18nManager::tr(config_.language, "alert_cloud_disc_title"),
                    msg, QSystemTrayIcon::Warning);
     }
@@ -576,7 +661,28 @@ void MainWindow::onLoopDetected(const QString& agentId, int repeatCount, bool bl
     const QString msg = I18nManager::tr(config_.language, "alert_loop_msg")
                             .arg(agentId).arg(repeatCount).arg(action);
     traceView_->appendPlainText("[GUARD] " + msg);
-    notifyUser(I18nManager::tr(config_.language, "alert_loop_title"), msg, QSystemTrayIcon::Warning);
+    auditLog_.append("guard", agentId, blocked ? "loop_blocked" : "loop_alert",
+                     QString("repeat_count=%1 threshold=%2 window=%3s")
+                         .arg(repeatCount).arg(config_.loopThreshold).arg(config_.loopWindowSec));
+    notifyUser(I18nManager::tr(config_.language, "alert_loop_title"), msg,
+               blocked ? QSystemTrayIcon::Critical : QSystemTrayIcon::Warning);
+}
+
+void MainWindow::onBudgetExceeded(const QString& agentId, int usedRequests, qint64 usedTokens) {
+    const QString msg = I18nManager::tr(config_.language, "alert_budget_msg")
+                            .arg(agentId).arg(usedRequests).arg(usedTokens);
+    traceView_->appendPlainText("[BUDGET] " + msg);
+    auditLog_.append("guard", agentId, "budget_blocked",
+                     QString("requests=%1 tokens=%2 max_requests=%3 max_tokens=%4 window=%5s")
+                         .arg(usedRequests).arg(usedTokens)
+                         .arg(config_.budgetMaxRequests).arg(config_.budgetMaxTokens)
+                         .arg(config_.budgetWindowSec));
+    notifyUser(I18nManager::tr(config_.language, "alert_budget_title"), msg, QSystemTrayIcon::Critical);
+}
+
+void MainWindow::openSelfCheck() {
+    SelfCheckDialog dlg(config_, 8888, 9099, this);
+    dlg.exec();
 }
 
 void MainWindow::refreshProcesses() {
@@ -586,21 +692,24 @@ void MainWindow::refreshProcesses() {
 
     QString selectedKey;
     const int curRow = table_->currentRow();
-    if (curRow >= 0 && table_->item(curRow, 0) && table_->item(curRow, 1)) {
-        selectedKey = table_->item(curRow, 0)->text() + "|" + table_->item(curRow, 1)->text();
+    if (curRow >= 0 && table_->item(curRow, 0)) {
+        selectedKey = table_->item(curRow, 0)->data(Qt::UserRole + 1).toString();
     }
 
     const auto procs = procMonitor_.scan();
+    const auto treeRows = orderByProcessTree(procs);
     const ThemeColors tc = ThemeManager::colors(config_.darkMode);
 
     QSignalBlocker blocker(table_);
-    table_->setRowCount(procs.size() + remoteAgents_.size());
+    table_->setRowCount(treeRows.size() + remoteAgents_.size());
 
     double localRamMb = 0.0;
     int restoreRow = -1;
     int row = 0;
 
-    for (const auto& p : procs) {
+    for (const auto& entry : treeRows) {
+        const AgentProcess& p = entry.first;
+        const int depth = entry.second;
         localRamMb += p.ramMb;
         const QString key = QString::number(p.pid) + "|" + p.name;
         if (key == selectedKey) restoreRow = row;
@@ -608,9 +717,12 @@ void MainWindow::refreshProcesses() {
         auto* pidItem = new QTableWidgetItem(QString::number(p.pid));
         pidItem->setTextAlignment(Qt::AlignCenter);
         pidItem->setData(Qt::UserRole, p.pid);
+        pidItem->setData(Qt::UserRole + 1, key);
 
-        auto* nameItem = new QTableWidgetItem(p.name);
-        nameItem->setToolTip(p.cmdline);
+        const QString displayName =
+            (depth > 0) ? (QString(depth * 3, ' ') + QStringLiteral("↳ ") + p.name) : p.name;
+        auto* nameItem = new QTableWidgetItem(displayName);
+        nameItem->setToolTip(QString("Parent PID: %1\n%2").arg(p.parentPid).arg(p.cmdline));
 
         auto* cpuItem = new QTableWidgetItem(QString::number(p.cpuPercent, 'f', 1) + "%");
         cpuItem->setTextAlignment(Qt::AlignCenter);
@@ -637,6 +749,7 @@ void MainWindow::refreshProcesses() {
         srcItem->setTextAlignment(Qt::AlignCenter);
         srcItem->setForeground(tc.cloudBadge);
         srcItem->setData(Qt::UserRole, -1);
+        srcItem->setData(Qt::UserRole + 1, key);
 
         auto* nameItem = new QTableWidgetItem(r.agentId);
         nameItem->setToolTip(QString("Platform: %1 | Host: %2 | Task: %3 | VRAM: %4 MB")
@@ -667,6 +780,10 @@ void MainWindow::refreshProcesses() {
     if (ramSparkline_) ramSparkline_->addSample(localRamMb);
 
     checkAlerts(procs);
+
+    if (portsWidget_ && rightTabs_ && rightTabs_->currentWidget() == portsWidget_) {
+        portsWidget_->refresh();
+    }
 }
 
 void MainWindow::refreshDbKpis() {
@@ -710,6 +827,9 @@ void MainWindow::checkAlerts(const QVector<AgentProcess>& currentProcs) {
                                         .arg(config_.ramLimitMb, 0, 'f', 0);
                 notifyUser(I18nManager::tr(config_.language, "alert_ram_title"), msg, QSystemTrayIcon::Warning);
                 traceView_->appendPlainText("[ALERT] " + msg);
+                auditLog_.append("alert", p.name, "ram_exceeded",
+                                 QString("pid=%1 ram_mb=%2 limit_mb=%3")
+                                     .arg(p.pid).arg(p.ramMb, 0, 'f', 1).arg(config_.ramLimitMb, 0, 'f', 0));
             }
         } else if (p.ramMb < config_.ramLimitMb * 0.90) {
             ramAlertedPids_.remove(p.pid);
@@ -726,6 +846,7 @@ void MainWindow::checkAlerts(const QVector<AgentProcess>& currentProcs) {
                                     .arg(it.value()).arg(oldPid);
             notifyUser(I18nManager::tr(config_.language, "alert_crash_title"), msg, QSystemTrayIcon::Critical);
             traceView_->appendPlainText("[ALERT] " + msg);
+            auditLog_.append("alert", it.value(), "crash_detected", QString("pid=%1").arg(oldPid));
         }
     }
 
@@ -797,33 +918,52 @@ void MainWindow::killSelectedAgent() {
 }
 
 void MainWindow::exportStatistics() {
-    const QString defaultName =
-        QDir::homePath() + "/agents_report_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmm") + ".md";
+    const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd_HHmm");
+    const QString defaultName = QDir::homePath() + "/agents_report_" + stamp + ".md";
 
     QString selectedFilter;
     QString filePath = QFileDialog::getSaveFileName(
         this,
         I18nManager::tr(config_.language, "export_dialog_title"),
         defaultName,
-        "Markdown Report (*.md);;CSV Files (*.csv);;JSON Files (*.json)",
+        "Markdown Report (*.md);;CSV Files (*.csv);;JSON Files (*.json);;"
+        "SARIF 2.1.0 (*.sarif);;Audit Log JSON (*.audit.json);;Audit Log CSV (*.audit.csv)",
         &selectedFilter
     );
 
     if (filePath.isEmpty()) return;
 
-    StatsExporter::Format format = StatsExporter::Format::Markdown;
-    if (selectedFilter.contains("JSON", Qt::CaseInsensitive) || filePath.endsWith(".json", Qt::CaseInsensitive)) {
-        format = StatsExporter::Format::Json;
-        if (!filePath.endsWith(".json", Qt::CaseInsensitive)) filePath += ".json";
-    } else if (selectedFilter.contains("CSV", Qt::CaseInsensitive) || filePath.endsWith(".csv", Qt::CaseInsensitive)) {
-        format = StatsExporter::Format::Csv;
-        if (!filePath.endsWith(".csv", Qt::CaseInsensitive)) filePath += ".csv";
+    ExportResult res;
+    if (selectedFilter.contains("SARIF", Qt::CaseInsensitive) || filePath.endsWith(".sarif", Qt::CaseInsensitive)) {
+        if (!filePath.endsWith(".sarif", Qt::CaseInsensitive)) filePath += ".sarif";
+        res = SarifExporter::exportSarif(dbPath_, filePath);
+    } else if (selectedFilter.contains("Audit", Qt::CaseInsensitive) ||
+               filePath.endsWith(".audit.json", Qt::CaseInsensitive) ||
+               filePath.endsWith(".audit.csv", Qt::CaseInsensitive)) {
+        const bool csv = selectedFilter.contains("CSV", Qt::CaseInsensitive) ||
+                         filePath.endsWith(".csv", Qt::CaseInsensitive);
+        if (csv) {
+            if (!filePath.endsWith(".csv", Qt::CaseInsensitive)) filePath += ".csv";
+        } else {
+            if (!filePath.endsWith(".json", Qt::CaseInsensitive)) filePath += ".json";
+        }
+        res = AuditLog::exportToFile(dbPath_, filePath,
+                                     csv ? AuditLog::Format::Csv : AuditLog::Format::Json);
     } else {
-        format = StatsExporter::Format::Markdown;
-        if (!filePath.endsWith(".md", Qt::CaseInsensitive)) filePath += ".md";
+        StatsExporter::Format format = StatsExporter::Format::Markdown;
+        if (selectedFilter.contains("JSON", Qt::CaseInsensitive) || filePath.endsWith(".json", Qt::CaseInsensitive)) {
+            format = StatsExporter::Format::Json;
+            if (!filePath.endsWith(".json", Qt::CaseInsensitive)) filePath += ".json";
+        } else if (selectedFilter.contains("CSV", Qt::CaseInsensitive) || filePath.endsWith(".csv", Qt::CaseInsensitive)) {
+            format = StatsExporter::Format::Csv;
+            if (!filePath.endsWith(".csv", Qt::CaseInsensitive)) filePath += ".csv";
+        } else {
+            format = StatsExporter::Format::Markdown;
+            if (!filePath.endsWith(".md", Qt::CaseInsensitive)) filePath += ".md";
+        }
+        res = StatsExporter::exportToFile(dbPath_, filePath, format);
     }
 
-    const ExportResult res = StatsExporter::exportToFile(dbPath_, filePath, format);
     if (res.ok) {
         QMessageBox::information(
             this,

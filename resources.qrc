@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/">
+        <file>packaging/agent_monitor.ico</file>
+    </qresource>
+</RCC>

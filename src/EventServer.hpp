@@ -27,6 +27,7 @@ public:
     void setAuthToken(const QString& token);
     void setMaxRequestBodyBytes(qint64 bytes);
     bool start(quint16 port = 9099, const QString& dbPath = "agents_monitor.db");
+    void stop();
     quint16 serverPort() const { return server_.serverPort(); }
 
 signals:
@@ -40,6 +41,7 @@ private slots:
 private:
     QTcpServer server_;
     QSqlDatabase db_;
+    QString connName_;
     QString authToken_;
     qint64 maxRequestBodyBytes_ = 1024 * 1024;
 

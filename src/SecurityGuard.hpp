@@ -12,6 +12,18 @@ struct LoopCheckResult {
     int repeatCount = 0;
 };
 
+struct SecretMatch {
+    QString ruleId;
+    QString description;
+    int start = 0;
+    int length = 0;
+};
+
+struct SecretRuleInfo {
+    QString ruleId;
+    QString description;
+};
+
 class SecurityGuard {
 public:
     SecurityGuard();
@@ -24,10 +36,15 @@ public:
     QString redactText(const QString& input) const;
     QByteArray redactBytes(const QByteArray& input) const;
 
+    QVector<SecretMatch> findSecrets(const QString& input) const;
+    static QVector<SecretRuleInfo> ruleCatalog();
+
     LoopCheckResult recordAndCheckLoop(const QString& agentId, const QString& model, const QByteArray& reqBody);
 
 private:
     struct RedactRule {
+        QString ruleId;
+        QString description;
         QRegularExpression regex;
         QString replacement;
     };

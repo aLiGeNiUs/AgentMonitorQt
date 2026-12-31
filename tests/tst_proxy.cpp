@@ -3,6 +3,7 @@
 #include <QEventLoop>
 #include <QSignalSpy>
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -128,6 +129,10 @@ private slots:
     void redactsSecretsInStorageButNotUpstream();
     void loopGuardBlocksRepeatedRequests();
     void loopGuardWarnsWithoutBlocking();
+    void budgetGuardBlocksAfterRequestLimit();
+    void budgetGuardBlocksAfterTokenLimit();
+    void replayServesStoredTraceWithoutUpstream();
+    void replayReturns404WhenNoTraces();
     void chunkedRequestBodyIsDecoded();
     void expectContinueGetsInterimResponse();
     void invalidContentLengthRejected();
@@ -280,6 +285,16 @@ void TestProxy::redactsSecretsInStorageButNotUpstream() {
             QVERIFY2(!value.contains(secret), qPrintable(value));
             QVERIFY2(value.contains("[REDACTED_API_KEY]"), qPrintable(value));
         }
+
+        QSqlQuery sf(db);
+        sf.prepare("SELECT rule_id, snippet FROM secret_findings WHERE trace_id = ?");
+        sf.addBindValue(traceId);
+        QVERIFY2(sf.exec(), qPrintable(sf.lastError().text()));
+        QVERIFY(sf.next());
+        QCOMPARE(sf.value(0).toString(), QStringLiteral("secrets.openai-api-key"));
+        const QString snippet = sf.value(1).toString();
+        QVERIFY2(!snippet.contains(secret), qPrintable(snippet));
+        QVERIFY2(snippet.contains("[REDACTED_API_KEY]"), qPrintable(snippet));
         db.close();
     }
     QSqlDatabase::removeDatabase(connName);
@@ -335,6 +350,94 @@ void TestProxy::loopGuardWarnsWithoutBlocking() {
     QCOMPARE(upstream.received.size(), 2);
     QCOMPARE(loopSpy.count(), 1);
     QCOMPARE(loopSpy.at(0).at(2).toBool(), false);
+}
+
+void TestProxy::budgetGuardBlocksAfterRequestLimit() {
+    FakeUpstream upstream;
+    QVERIFY(upstream.listen());
+    upstream.responseBody = R"({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}})";
+
+    LlmProxyServer proxy;
+    proxy.addBackend("ollama", upstream.baseUrl());
+    proxy.configureBudget(true, 2, 0, 60);
+    QVERIFY(proxy.start(0, dir_.filePath("budget_req.db")));
+    QSignalSpy budgetSpy(&proxy, &LlmProxyServer::budgetExceeded);
+
+    const QByteArray req = httpRequest(
+        "POST", "/agent/spender/ollama/api/chat",
+        R"({"model":"m","messages":[{"role":"user","content":"hi"}]})");
+
+    QVERIFY2(sendRaw(proxy.serverPort(), req).startsWith("HTTP/1.1 200 OK\r\n"), "first request should pass");
+    QVERIFY2(sendRaw(proxy.serverPort(), req).startsWith("HTTP/1.1 200 OK\r\n"), "second request should pass");
+
+    const QByteArray third = sendRaw(proxy.serverPort(), req);
+    QVERIFY2(third.startsWith("HTTP/1.1 429 Too Many Requests\r\n"), third.constData());
+    QVERIFY(third.contains("budget_exceeded"));
+
+    QCOMPARE(upstream.received.size(), 2);
+    QCOMPARE(budgetSpy.count(), 1);
+    QCOMPARE(budgetSpy.at(0).at(0).toString(), QStringLiteral("spender"));
+    QCOMPARE(budgetSpy.at(0).at(1).toInt(), 2);
+}
+
+void TestProxy::budgetGuardBlocksAfterTokenLimit() {
+    FakeUpstream upstream;
+    QVERIFY(upstream.listen());
+    upstream.responseBody = R"({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}})";
+
+    LlmProxyServer proxy;
+    proxy.addBackend("ollama", upstream.baseUrl());
+    proxy.configureBudget(true, 0, 10, 60);
+    QVERIFY(proxy.start(0, dir_.filePath("budget_tok.db")));
+    QSignalSpy budgetSpy(&proxy, &LlmProxyServer::budgetExceeded);
+
+    const QByteArray req = httpRequest(
+        "POST", "/agent/tokenizer/ollama/api/chat",
+        R"({"model":"m","messages":[{"role":"user","content":"hi"}]})");
+
+    QVERIFY2(sendRaw(proxy.serverPort(), req).startsWith("HTTP/1.1 200 OK\r\n"), "first request should pass");
+    const QByteArray second = sendRaw(proxy.serverPort(), req);
+    QVERIFY2(second.startsWith("HTTP/1.1 429 Too Many Requests\r\n"), second.constData());
+    QVERIFY(second.contains("budget_exceeded"));
+
+    QCOMPARE(upstream.received.size(), 1);
+    QCOMPARE(budgetSpy.count(), 1);
+}
+
+void TestProxy::replayServesStoredTraceWithoutUpstream() {
+    FakeUpstream upstream;
+    QVERIFY(upstream.listen());
+    upstream.responseBody = R"({"id":"chatcmpl-1","choices":[{"message":{"content":"stored answer"}}]})";
+
+    LlmProxyServer proxy;
+    proxy.addBackend("ollama", upstream.baseUrl());
+    QVERIFY(proxy.start(0, dir_.filePath("replay.db")));
+    QSignalSpy savedSpy(&proxy, &LlmProxyServer::traceSaved);
+
+    const QByteArray reqBody = R"({"model":"rep-model","messages":[{"role":"user","content":"seed"}]})";
+    const QByteArray seedResp = sendRaw(
+        proxy.serverPort(), httpRequest("POST", "/agent/replayer/ollama/api/chat", reqBody));
+    QVERIFY2(seedResp.startsWith("HTTP/1.1 200 OK\r\n"), seedResp.constData());
+    if (savedSpy.isEmpty()) QVERIFY(savedSpy.wait(2000));
+    savedSpy.clear();
+    QCOMPARE(upstream.received.size(), 1);
+
+    const QByteArray replayResp = sendRaw(
+        proxy.serverPort(), httpRequest("POST", "/agent/replayer/replay/api/chat", reqBody));
+    QVERIFY2(replayResp.startsWith("HTTP/1.1 200 OK\r\n"), replayResp.constData());
+    QVERIFY(replayResp.contains("stored answer"));
+    QCOMPARE(upstream.received.size(), 1);
+}
+
+void TestProxy::replayReturns404WhenNoTraces() {
+    LlmProxyServer proxy;
+    QVERIFY(proxy.start(0, dir_.filePath("replay_empty.db")));
+
+    const QByteArray resp = sendRaw(
+        proxy.serverPort(),
+        httpRequest("POST", "/agent/nobody/replay/api/chat", R"({"model":"x","messages":[]})"));
+    QVERIFY2(resp.startsWith("HTTP/1.1 404 Not Found\r\n"), resp.constData());
+    QVERIFY(resp.contains("replay_not_found"));
 }
 
 void TestProxy::chunkedRequestBodyIsDecoded() {

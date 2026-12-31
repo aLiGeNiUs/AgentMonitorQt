@@ -33,6 +33,10 @@ struct AppConfig {
     int loopThreshold = 4;
     int loopWindowSec = 60;
     bool blockLoops = false;
+    bool budgetEnabled = false;
+    int budgetMaxRequests = 0;
+    qint64 budgetMaxTokens = 0;
+    int budgetWindowSec = 3600;
     QString cloudAuthToken;
     int cloudTimeoutSec = 30;
 };

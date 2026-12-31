@@ -5,14 +5,18 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonDocument>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QUrl>
 #include <QVBoxLayout>
 
 TraceHistoryWidget::TraceHistoryWidget(QString dbPath, QWidget* parent)
     : QWidget(parent), dbPath_(std::move(dbPath)) {
+    nam_ = new QNetworkAccessManager(this);
 
     auto* mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(12, 12, 12, 12);
@@ -29,11 +33,13 @@ TraceHistoryWidget::TraceHistoryWidget(QString dbPath, QWidget* parent)
     backendCombo_ = new QComboBox(this);
 
     btnRefresh_ = new QPushButton(this);
+    btnReplay_ = new QPushButton(this);
 
     filterBar->addWidget(searchLbl_);
     filterBar->addWidget(searchEdit_, 1);
     filterBar->addWidget(backendLbl_);
     filterBar->addWidget(backendCombo_);
+    filterBar->addWidget(btnReplay_);
     filterBar->addWidget(btnRefresh_);
     mainLayout->addLayout(filterBar);
 
@@ -98,6 +104,7 @@ TraceHistoryWidget::TraceHistoryWidget(QString dbPath, QWidget* parent)
     applyLanguage("en");
 
     connect(btnRefresh_, &QPushButton::clicked, this, &TraceHistoryWidget::reload);
+    connect(btnReplay_, &QPushButton::clicked, this, &TraceHistoryWidget::replaySelected);
     connect(searchEdit_, &QLineEdit::returnPressed, this, &TraceHistoryWidget::reload);
     connect(backendCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &TraceHistoryWidget::reload);
     connect(table_, &QTableWidget::cellClicked, this, &TraceHistoryWidget::onRowSelected);
@@ -123,6 +130,8 @@ void TraceHistoryWidget::applyLanguage(const QString& langCode) {
     searchEdit_->setPlaceholderText(I18nManager::tr(langCode_, "hist_search_ph"));
     backendLbl_->setText(I18nManager::tr(langCode_, "hist_backend_lbl"));
     btnRefresh_->setText(I18nManager::tr(langCode_, "hist_refresh_btn"));
+    btnReplay_->setText(I18nManager::tr(langCode_, "hist_replay_btn"));
+    btnReplay_->setToolTip(I18nManager::tr(langCode_, "hist_replay_tip"));
     reqLbl_->setText(I18nManager::tr(langCode_, "hist_req_lbl"));
     resLbl_->setText(I18nManager::tr(langCode_, "hist_res_lbl"));
 
@@ -223,6 +232,10 @@ void TraceHistoryWidget::onRowSelected(int row, int) {
 void TraceHistoryWidget::loadTraceDetails(qint64 traceId) {
     const QString connName = "history_detail_ro_db";
     QString reqOut, resOut;
+    selectedTraceId_ = traceId;
+    selectedAgent_.clear();
+    selectedPath_.clear();
+    selectedRequest_.clear();
 
     {
         QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", connName);
@@ -232,21 +245,25 @@ void TraceHistoryWidget::loadTraceDetails(qint64 traceId) {
         if (db.open()) {
             QSqlQuery q(db);
             q.exec("PRAGMA busy_timeout = 3000;");
-            q.prepare("SELECT request_json, response_text, raw_response FROM llm_traces WHERE id = ?;");
+            q.prepare("SELECT agent_id, path, request_json, response_text, raw_response FROM llm_traces WHERE id = ?;");
             q.addBindValue(traceId);
 
             if (q.exec() && q.next()) {
-                if (q.value(0).isNull() || q.value(0).toString().isEmpty()) {
+                selectedAgent_ = q.value(0).toString();
+                selectedPath_ = q.value(1).toString();
+                if (!q.value(2).isNull()) selectedRequest_ = q.value(2).toString().toUtf8();
+
+                if (q.value(2).isNull() || q.value(2).toString().isEmpty()) {
                     reqOut = I18nManager::tr(langCode_, "hist_pruned_msg");
                 } else {
-                    reqOut = formatJsonIfValid(q.value(0).toString());
+                    reqOut = formatJsonIfValid(q.value(2).toString());
                 }
 
-                const QString parsedText = q.value(1).toString();
+                const QString parsedText = q.value(3).toString();
                 if (!parsedText.isEmpty()) {
                     resOut = parsedText;
-                } else if (!q.value(2).isNull() && !q.value(2).toString().isEmpty()) {
-                    resOut = formatJsonIfValid(q.value(2).toString());
+                } else if (!q.value(4).isNull() && !q.value(4).toString().isEmpty()) {
+                    resOut = formatJsonIfValid(q.value(4).toString());
                 } else {
                     resOut = I18nManager::tr(langCode_, "hist_no_res_msg");
                 }
@@ -259,6 +276,40 @@ void TraceHistoryWidget::loadTraceDetails(qint64 traceId) {
 
     requestView_->setPlainText(reqOut);
     responseView_->setPlainText(resOut);
+}
+
+void TraceHistoryWidget::replaySelected() {
+    if (selectedAgent_.isEmpty() || selectedPath_.isEmpty() || selectedRequest_.isEmpty()) {
+        responseView_->setPlainText(I18nManager::tr(langCode_, "hist_replay_none"));
+        return;
+    }
+
+    QString path = selectedPath_;
+    if (!path.startsWith('/')) path.prepend('/');
+
+    const QUrl url(QString("http://127.0.0.1:8888/agent/%1/replay%2").arg(selectedAgent_, path));
+    QNetworkRequest req(url);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    req.setRawHeader("X-Agent-Id", selectedAgent_.toUtf8());
+
+    btnReplay_->setEnabled(false);
+    responseView_->setPlainText(I18nManager::tr(langCode_, "hist_replay_running"));
+
+    QNetworkReply* reply = nam_->post(req, selectedRequest_);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const QByteArray body = reply->readAll();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status == 0) {
+            responseView_->setPlainText(
+                I18nManager::tr(langCode_, "hist_replay_failed").arg(reply->errorString()));
+        } else {
+            const QString text = formatJsonIfValid(QString::fromUtf8(body));
+            responseView_->setPlainText(
+                I18nManager::tr(langCode_, "hist_replay_header").arg(status) + "\n" + text);
+        }
+        reply->deleteLater();
+        btnReplay_->setEnabled(true);
+    });
 }
 
 QString TraceHistoryWidget::formatJsonIfValid(const QString& raw) {

@@ -10,11 +10,21 @@
 #include <memory>
 
 EventServer::EventServer(QObject* parent) : QObject(parent) {
+    connName_ = QStringLiteral("event_server_db_%1").arg(reinterpret_cast<quintptr>(this), 0, 16);
     connect(&server_, &QTcpServer::newConnection, this, &EventServer::onNewConnection);
 }
 
 EventServer::~EventServer() {
+    stop();
+}
+
+void EventServer::stop() {
+    if (server_.isListening()) server_.close();
     if (db_.isOpen()) db_.close();
+    if (!connName_.isEmpty() && QSqlDatabase::contains(connName_)) {
+        db_ = QSqlDatabase();
+        QSqlDatabase::removeDatabase(connName_);
+    }
 }
 
 void EventServer::setAuthToken(const QString& token) {
@@ -26,11 +36,10 @@ void EventServer::setMaxRequestBodyBytes(qint64 bytes) {
 }
 
 bool EventServer::initDatabase(const QString& dbPath) {
-    const QString connName = "event_server_db";
-    if (QSqlDatabase::contains(connName)) {
-        db_ = QSqlDatabase::database(connName);
+    if (QSqlDatabase::contains(connName_)) {
+        db_ = QSqlDatabase::database(connName_);
     } else {
-        db_ = QSqlDatabase::addDatabase("QSQLITE", connName);
+        db_ = QSqlDatabase::addDatabase("QSQLITE", connName_);
         db_.setDatabaseName(dbPath);
     }
     if (!db_.open()) return false;
